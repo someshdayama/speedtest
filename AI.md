@@ -5,8 +5,7 @@
 ## Tech Stack
 
 - **Framework**: Vite + React 19
-- **Speed Testing**: fast-speedtest-api
-- **Icons**: Lucide React
+- **Speed Testing**: own Web Worker against Cloudflare's public speed endpoints (`src/utils/speedTest.worker.js`, pure helpers in `src/utils/measure.js`)
 - **Language**: JavaScript (JSX)
 - **Styling**: Vanilla CSS
 - **Testing**: Vitest + React Testing Library + jsdom
@@ -41,7 +40,6 @@ npm run coverage   # Run tests with coverage
 - Components are `.jsx` files in `src/`
 - Tests use `.test.jsx` suffix alongside source files
 - Utility functions go in `src/utils/`
-- Use Lucide React for all icons
 - CSS follows component-scoped patterns
 - All new features should include corresponding tests
 - Use `screen.getByRole()` and accessible queries in tests

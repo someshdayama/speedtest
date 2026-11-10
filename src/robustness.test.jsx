@@ -43,6 +43,34 @@ describe('production robustness', () => {
     expect(screen.getByRole('button', { name: /Start speed test/i })).toBeInTheDocument();
   });
 
+  it('a test that goes to the background is stopped with an explanation, not saved', () => {
+    speedTestUtils.startSpeedTest.mockImplementation((cb) => { cb.onStatus('downloading'); return new Promise(() => {}); });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /Start speed test/i }));
+    const vis = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')
+      ?? Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(speedTestUtils.stopSpeedTest).toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/background/);
+    expect(window.localStorage.getItem(STORAGE.HISTORY)).toBeNull();
+    delete document.visibilityState;
+    if (vis && !Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')) Object.defineProperty(document, 'visibilityState', vis);
+  });
+
+  it('a rate-limited run says it may read low', async () => {
+    speedTestUtils.startSpeedTest.mockImplementation((cb) => {
+      cb.onStatus('pinging'); cb.onPing(20, 1);
+      cb.onStatus('downloading'); cb.onDownloadProgress(80); cb.onDownloadComplete(90, 30, true);
+      cb.onStatus('uploading'); cb.onUploadProgress(20); cb.onUploadComplete(25, 0, false);
+      cb.onStatus('finished');
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /Start speed test/i }));
+    expect(await screen.findByText(/limited some requests/i)).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(STORAGE.HISTORY))[0].limited).toBe(true);
+  });
+
   it('cancel stops the worker and returns to idle', () => {
     speedTestUtils.startSpeedTest.mockImplementation((cb) => { cb.onStatus('pinging'); return new Promise(() => {}); });
     render(<App />);

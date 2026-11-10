@@ -7,6 +7,8 @@
 
 export const ENDPOINTS = Object.freeze({
   PING: 'https://cloudflare.com/cdn-cgi/trace',
+  /** Used for latency if PING is unreachable or intercepted (same speed host as the transfers). */
+  PING_FALLBACK: 'https://speed.cloudflare.com/__down?bytes=0',
   /** Base download URL — append bytes=N for progressive payload sizes */
   DOWNLOAD: 'https://speed.cloudflare.com/__down',
   UPLOAD: 'https://speed.cloudflare.com/__up',
@@ -26,6 +28,10 @@ export const TIMEOUTS = Object.freeze({
   TRANSFER_MAX: 15_000,
   NETWORK_INFO: 3_000,
   PAUSE_BETWEEN: 800,
+  /** Whole latency phase budget per endpoint; keeps a dead endpoint from stalling the run. */
+  PING_PHASE_MAX: 15_000,
+  /** If the worker sends nothing for this long, the run is treated as stuck. */
+  WATCHDOG: 40_000,
 });
 
 // ─── Test parameters ─────────────────────────────────────────────────────────
@@ -48,6 +54,8 @@ export const TEST = Object.freeze({
   EARLY_EXIT_MIN_SAMPLES: 20,
   /** Max (max-min)/max spread of the last EARLY_EXIT_MIN_SAMPLES readings. */
   EARLY_EXIT_SPREAD: 0.05,
+  /** Consecutive failed pings (with no success yet) before switching to PING_FALLBACK. */
+  PING_FAILS_BEFORE_FALLBACK: 3,
 });
 
 // ─── Gauge geometry & scale ───────────────────────────────────────────────────
@@ -74,6 +82,16 @@ export const GAUGE = Object.freeze({
   /** Candidates for the last label once the peak passes 200 Mbps. */
   OVERFLOW_STEPS: Object.freeze([250, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 5000, 10000]),
   MINOR_TICKS: 4,
+});
+
+// ─── Layout ──────────────────────────────────────────────────────────────────
+
+export const LAYOUT = Object.freeze({
+  /**
+   * Wide / landscape windows where Nerd stats move into the black gutters
+   * beside the meter. Keep in sync with the matching @media block in App.css.
+   */
+  WIDE_NERD_QUERY: '(min-width: 1200px) and (min-height: 600px) and (orientation: landscape)',
 });
 
 // ─── Application limits ───────────────────────────────────────────────────────

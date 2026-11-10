@@ -32,6 +32,7 @@ export const sanitizeRun = (r) => {
     dlData: samples(r.dlData),
     ulData: samples(r.ulData),
     provider: typeof r.provider === 'string' ? r.provider.slice(0, 64) : 'Unknown',
+    limited: r.limited === true,
   };
 };
 

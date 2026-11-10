@@ -16,10 +16,14 @@
  *    a failure, since the endpoint rate-limits large bursts with 429s.
  *  - Throughput = bytes moved over the most recent half of the transfer, so
  *    TCP ramp-up is discarded however long a given network stack takes.
+ *  - Only 2xx, non-HTML responses count. Status and Content-Type are checked
+ *    when headers arrive, before any body byte is credited; upload bytes for
+ *    a request the server then rejects are taken back out.
  */
 
 import { ENDPOINTS, TIMEOUTS, TEST, MSG, STATUS } from '../constants.js';
 import { backoffMs, sleep } from './retry.js';
+import { windowRate, isUsableResponse, isTraceBody, wasLimited, median } from './measure.js';
 
 // ─── Shared abort ─────────────────────────────────────────────────────────────
 
@@ -45,18 +49,15 @@ const appendCacheBuster = (url) => {
   return `${url}${separator}_=${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
 };
 
-const median = (values) => {
-  if (values.length === 0) return 0;
-  const s = [...values].sort((a, b) => a - b);
-  const mid = s.length >> 1;
-  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
-};
-
 const roundMbps = (n) => Math.round(n * 10) / 10;
+
+/** Latency endpoint in use for this run (switches to the fallback if needed). */
+let pingUrl = ENDPOINTS.PING;
 
 /**
  * Time one tiny GET to the edge: request start → response headers.
- * The body is drained afterwards, outside the timed span.
+ * The body is drained and checked afterwards, outside the timed span, so a
+ * captive portal or proxy page is never mistaken for a fast round trip.
  * @returns {Promise<number>} ms
  */
 const timeRequest = async (limitMs, signal) => {
@@ -65,11 +66,14 @@ const timeRequest = async (limitMs, signal) => {
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
+    const url = pingUrl;
     const t0 = performance.now();
-    const res = await fetch(appendCacheBuster(ENDPOINTS.PING), { cache: 'no-store', signal: controller.signal });
+    const res = await fetch(appendCacheBuster(url), { cache: 'no-store', signal: controller.signal });
     const ms = performance.now() - t0;
-    await res.arrayBuffer().catch(() => {});
-    if (!res.ok) throw new Error(`Ping HTTP ${res.status}`);
+    const contentType = res.headers.get('content-type') || '';
+    const body = await res.text().catch(() => '');
+    if (!isUsableResponse(res.status, contentType)) throw new Error(`Ping HTTP ${res.status}`);
+    if (url === ENDPOINTS.PING && !isTraceBody(body)) throw new Error('Ping response was not from the test server');
     return ms;
   } finally {
     clearTimeout(timerId);
@@ -122,22 +126,41 @@ const loadedLatency = (() => {
  * The first TEST.PING_WARMUP requests open the connection and are discarded.
  * @returns {Promise<{ ping: number, jitter: number }>}
  */
-const measurePing = async () => {
+const pingSamples = async () => {
   const samples = [];
+  const started = performance.now();
+  let okCount = 0;
+  let failStreak = 0;
 
   for (let i = 0; i < TEST.PING_WARMUP + TEST.PING_SAMPLES; i++) {
     throwIfAborted();
+    if (performance.now() - started > TIMEOUTS.PING_PHASE_MAX) break;
     try {
       const ms = await timeRequest(TIMEOUTS.PING_REQUEST, runAbort?.signal);
-      if (i >= TEST.PING_WARMUP) samples.push(ms);
+      okCount += 1;
+      failStreak = 0;
+      // Warm-up = the first successful requests (they open the connection).
+      if (okCount > TEST.PING_WARMUP) samples.push(ms);
     } catch {
       if (isAborted()) throw abortError();
-      // transient — continue
+      failStreak += 1;
+      if (okCount === 0 && failStreak >= TEST.PING_FAILS_BEFORE_FALLBACK) break;
     }
+  }
+  return samples;
+};
+
+const measurePing = async () => {
+  pingUrl = ENDPOINTS.PING;
+  let samples = await pingSamples();
+  if (samples.length === 0) {
+    // Primary latency host blocked, down or intercepted: use the speed host itself.
+    pingUrl = ENDPOINTS.PING_FALLBACK;
+    samples = await pingSamples();
   }
 
   if (samples.length === 0) {
-    const err = new Error('Unable to reach the network. Check your connection and try again.');
+    const err = new Error('Couldn’t reach the speed test server. Check your connection (or any Wi-Fi sign-in page) and try again.');
     err.code = 'OFFLINE';
     throw err;
   }
@@ -166,15 +189,31 @@ const xhrTransfer = ({ method, url, body, signal, onBytes }) =>
     const target = body ? xhr.upload : xhr;
     let reported = 0;
 
+    let rejected = false;
     const credit = (loaded) => {
+      if (rejected) return;
       if (loaded > reported) {
         onBytes(loaded - reported);
         reported = loaded;
       }
     };
+    /** Take back bytes credited for a request the server rejected. */
+    const uncredit = () => {
+      if (reported > 0) onBytes(-reported);
+      reported = 0;
+    };
+    let settled = false;
     const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
       signal.removeEventListener('abort', onAbort);
       fn(arg);
+    };
+    const refuse = (message) => {
+      rejected = true;
+      uncredit();
+      try { xhr.abort(); } catch { /* already done */ }
+      finish(reject, new Error(message));
     };
     const onAbort = () => {
       xhr.abort();
@@ -187,14 +226,29 @@ const xhrTransfer = ({ method, url, body, signal, onBytes }) =>
     }
     signal.addEventListener('abort', onAbort, { once: true });
 
-    target.onprogress = (ev) => credit(ev.loaded);
+    // Gate on the headers before any download body byte is credited.
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED
+        && !isUsableResponse(xhr.status, xhr.getResponseHeader('Content-Type'))) {
+        refuse(`HTTP ${xhr.status}`);
+      }
+    };
+    target.onprogress = (ev) => {
+      if (!body && xhr.readyState < XMLHttpRequest.HEADERS_RECEIVED) return;
+      credit(ev.loaded);
+    };
     xhr.onload = () => {
-      if (xhr.status < 200 || xhr.status >= 300) {
-        finish(reject, new Error(`HTTP ${xhr.status}`));
+      if (!isUsableResponse(xhr.status, xhr.getResponseHeader('Content-Type'))) {
+        refuse(`HTTP ${xhr.status}`);
+        return;
+      }
+      const received = xhr.response?.byteLength ?? 0;
+      if (!body && received === 0) {
+        refuse('Empty response');
         return;
       }
       // Progress events may stop short of the total; the transfer is complete.
-      credit(body ? body.byteLength : Math.max(reported, xhr.response?.byteLength ?? 0));
+      credit(body ? body.byteLength : Math.max(reported, received));
       finish(resolve);
     };
     xhr.onerror = () => finish(reject, new Error('Network error'));
@@ -226,24 +280,18 @@ const measureThroughput = async ({ request, sizes, maxMs, onProgress }) => {
 
   let bytes = 0;
   let firstByteAt = null;
+  let failures = 0;
+  let completed = 0;
   /** @type {{ t: number, bytes: number }[]} cumulative byte count over time */
   const series = [];
   const rates = [];
 
   // Throughput over the most recent half of the transfer (discards ramp-up).
-  const rateNow = (now) => {
-    if (firstByteAt === null || now - firstByteAt < TEST.MIN_WINDOW_MS) return 0;
-    const from = firstByteAt + (now - firstByteAt) / 2;
-    let i = 0;
-    while (i < series.length - 1 && series[i + 1].t <= from) i++;
-    const base = series[i];
-    const dt = now - base.t;
-    return dt > 0 ? ((bytes - base.bytes) * 8) / dt / 1000 : 0;
-  };
+  const rateNow = (now) => windowRate({ series, bytes, firstByteAt, now, minWindowMs: TEST.MIN_WINDOW_MS });
 
   const loop = async () => {
     let step = 0;
-    let failures = 0;
+    let streak = 0;
     while (!signal.aborted) {
       try {
         await xhrTransfer({
@@ -251,20 +299,23 @@ const measureThroughput = async ({ request, sizes, maxMs, onProgress }) => {
           signal,
           onBytes: (delta) => {
             if (firstByteAt === null) {
+              if (delta <= 0) return;
               firstByteAt = performance.now();
               series.push({ t: firstByteAt, bytes: 0 });
             }
-            bytes += delta;
+            bytes = Math.max(0, bytes + delta);
           },
         });
-        failures = 0;
+        streak = 0;
+        completed += 1;
         step = Math.min(step + 1, sizes - 1);
       } catch {
         if (signal.aborted) return;
         // Failed or rate-limited (a 429 reaches us as a CORS error): back off, go smaller.
-        step = Math.max(step - 1, 0);
-        await sleep(backoffMs(failures, 250), signal);
         failures += 1;
+        step = Math.max(step - 1, 0);
+        await sleep(backoffMs(streak, 250), signal);
+        streak += 1;
       }
     }
   };
@@ -294,7 +345,11 @@ const measureThroughput = async ({ request, sizes, maxMs, onProgress }) => {
 
   const now = performance.now();
   series.push({ t: now, bytes });
-  return { speed: roundMbps(rateNow(now)), bytes };
+  return {
+    speed: roundMbps(rateNow(now)),
+    bytes,
+    limited: wasLimited({ failures, completed, connections: TEST.CONNECTIONS }),
+  };
 };
 
 // ─── Download ─────────────────────────────────────────────────────────────────
@@ -302,7 +357,7 @@ const measureThroughput = async ({ request, sizes, maxMs, onProgress }) => {
 const measureDownload = async (onProgress) => {
   loadedLatency.start();
   try {
-    const { speed, bytes } = await measureThroughput({
+    const { speed, limited } = await measureThroughput({
       request: (step) => ({
         method: 'GET',
         url: appendCacheBuster(`${ENDPOINTS.DOWNLOAD}?bytes=${TEST.DOWNLOAD_SIZES[step]}`),
@@ -311,12 +366,12 @@ const measureDownload = async (onProgress) => {
       maxMs: TIMEOUTS.DOWNLOAD_MAX,
       onProgress,
     });
-    if (speed <= 0 && bytes === 0) {
+    if (!(speed > 0)) {
       const err = new Error('Download test failed. The test server may be limiting requests from your network; wait a minute and try again.');
       err.code = 'DOWNLOAD_FAILED';
       throw err;
     }
-    return { speed, loadedPing: loadedLatency.stop() };
+    return { speed, limited, loadedPing: loadedLatency.stop() };
   } finally {
     loadedLatency.stop();
   }
@@ -326,7 +381,7 @@ const measureDownload = async (onProgress) => {
 
 const measureUpload = async (onProgress) => {
   const payload = new Uint8Array(TEST.UPLOAD_SIZES[TEST.UPLOAD_SIZES.length - 1]).fill(1);
-  const { speed, bytes } = await measureThroughput({
+  const { speed, limited } = await measureThroughput({
     // POSTs are never cached, and a fixed URL lets the browser reuse its CORS
     // preflight instead of paying one per request.
     request: (step) => ({
@@ -338,12 +393,12 @@ const measureUpload = async (onProgress) => {
     maxMs: TIMEOUTS.UPLOAD_MAX,
     onProgress,
   });
-  if (speed <= 0 && bytes === 0) {
+  if (!(speed > 0)) {
     const err = new Error('Upload test failed. The test server may be limiting requests from your network; wait a minute and try again.');
     err.code = 'UPLOAD_FAILED';
     throw err;
   }
-  return { speed };
+  return { speed, limited };
 };
 
 // ─── Message handler ──────────────────────────────────────────────────────────
@@ -384,7 +439,7 @@ self.onmessage = async (e) => {
     const dl = await measureDownload(
       (speed) => post({ type: MSG.DOWNLOAD_PROGRESS, speed }),
     );
-    post({ type: MSG.DOWNLOAD_COMPLETE, speed: dl.speed, loadedPing: dl.loadedPing });
+    post({ type: MSG.DOWNLOAD_COMPLETE, speed: dl.speed, loadedPing: dl.loadedPing, limited: dl.limited });
 
     await sleep(TIMEOUTS.PAUSE_BETWEEN, runAbort.signal);
     throwIfAborted();
@@ -394,7 +449,7 @@ self.onmessage = async (e) => {
     const ul = await measureUpload(
       (speed) => post({ type: MSG.UPLOAD_PROGRESS, speed }),
     );
-    post({ type: MSG.UPLOAD_COMPLETE, speed: ul.speed, loadedPing: 0 });
+    post({ type: MSG.UPLOAD_COMPLETE, speed: ul.speed, loadedPing: 0, limited: ul.limited });
 
     post({ type: MSG.STATUS, message: STATUS.FINISHED });
   } catch (err) {
