@@ -16,14 +16,19 @@
  *    a failure, since the endpoint rate-limits large bursts with 429s.
  *  - Throughput = bytes moved over the most recent half of the transfer, so
  *    TCP ramp-up is discarded however long a given network stack takes.
- *  - Only 2xx, non-HTML responses count. Status and Content-Type are checked
- *    when headers arrive, before any body byte is credited; upload bytes for
- *    a request the server then rejects are taken back out.
+ *  - A download body only counts if the response is 2xx and not HTML:
+ *    status and Content-Type are checked when headers arrive, before any body
+ *    byte is credited, so error and portal pages never count as speed.
+ *    Upload bytes are credited as they are sent and are kept even if the
+ *    server then refuses the request: they really crossed the user's link.
  */
 
 import { ENDPOINTS, TIMEOUTS, TEST, MSG, STATUS } from '../constants.js';
 import { backoffMs, sleep } from './retry.js';
 import { windowRate, isUsableResponse, isTraceBody, wasLimited, median } from './measure.js';
+import { xhrTransfer as rawTransfer } from './transfer.js';
+
+const xhrTransfer = (opts) => rawTransfer({ ...opts, timeoutMs: TIMEOUTS.TRANSFER_MAX });
 
 // ─── Shared abort ─────────────────────────────────────────────────────────────
 
@@ -107,9 +112,11 @@ const loadedLatency = (() => {
 
   return {
     start() {
-      active = true;
       samples = [];
-      tick();
+      // On the fallback (the speed host itself) probes would wait behind the
+      // transfer connections and measure the browser's queue, not the line.
+      active = pingUrl === ENDPOINTS.PING;
+      if (active) tick();
     },
     stop() {
       active = false;
@@ -178,90 +185,6 @@ const measurePing = async () => {
 // ─── Transfers ────────────────────────────────────────────────────────────────
 
 /**
- * One XHR transfer. Reports byte deltas from progress events (download:
- * response bytes received; upload: request bytes sent).
- * @param {{ method: 'GET'|'POST', url: string, body?: Uint8Array, signal: AbortSignal,
- *           onBytes: (delta: number) => void }} opts
- */
-const xhrTransfer = ({ method, url, body, signal, onBytes }) =>
-  new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const target = body ? xhr.upload : xhr;
-    let reported = 0;
-
-    let rejected = false;
-    const credit = (loaded) => {
-      if (rejected) return;
-      if (loaded > reported) {
-        onBytes(loaded - reported);
-        reported = loaded;
-      }
-    };
-    /** Take back bytes credited for a request the server rejected. */
-    const uncredit = () => {
-      if (reported > 0) onBytes(-reported);
-      reported = 0;
-    };
-    let settled = false;
-    const finish = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      fn(arg);
-    };
-    const refuse = (message) => {
-      rejected = true;
-      uncredit();
-      try { xhr.abort(); } catch { /* already done */ }
-      finish(reject, new Error(message));
-    };
-    const onAbort = () => {
-      xhr.abort();
-      finish(reject, abortError());
-    };
-
-    if (signal.aborted) {
-      reject(abortError());
-      return;
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    // Gate on the headers before any download body byte is credited.
-    xhr.onreadystatechange = () => {
-      if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED
-        && !isUsableResponse(xhr.status, xhr.getResponseHeader('Content-Type'))) {
-        refuse(`HTTP ${xhr.status}`);
-      }
-    };
-    target.onprogress = (ev) => {
-      if (!body && xhr.readyState < XMLHttpRequest.HEADERS_RECEIVED) return;
-      credit(ev.loaded);
-    };
-    xhr.onload = () => {
-      if (!isUsableResponse(xhr.status, xhr.getResponseHeader('Content-Type'))) {
-        refuse(`HTTP ${xhr.status}`);
-        return;
-      }
-      const received = xhr.response?.byteLength ?? 0;
-      if (!body && received === 0) {
-        refuse('Empty response');
-        return;
-      }
-      // Progress events may stop short of the total; the transfer is complete.
-      credit(body ? body.byteLength : Math.max(reported, received));
-      finish(resolve);
-    };
-    xhr.onerror = () => finish(reject, new Error('Network error'));
-    xhr.ontimeout = () => finish(reject, new Error('Timeout'));
-
-    xhr.open(method, url);
-    xhr.responseType = 'arraybuffer';
-    xhr.timeout = TIMEOUTS.TRANSFER_MAX;
-    if (body) xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.send(body ?? null);
-  });
-
-/**
  * Run TEST.CONNECTIONS parallel transfer loops for up to `maxMs`, sampling
  * the shared byte counter on a timer.
  *
@@ -298,12 +221,12 @@ const measureThroughput = async ({ request, sizes, maxMs, onProgress }) => {
           ...request(step),
           signal,
           onBytes: (delta) => {
+            if (delta <= 0) return;
             if (firstByteAt === null) {
-              if (delta <= 0) return;
               firstByteAt = performance.now();
               series.push({ t: firstByteAt, bytes: 0 });
             }
-            bytes = Math.max(0, bytes + delta);
+            bytes += delta;
           },
         });
         streak = 0;

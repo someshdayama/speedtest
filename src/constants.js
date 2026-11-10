@@ -37,16 +37,20 @@ export const TIMEOUTS = Object.freeze({
 // ─── Test parameters ─────────────────────────────────────────────────────────
 
 export const TEST = Object.freeze({
-  /** Parallel transfers — below every engine's 6-per-host connection limit. */
-  CONNECTIONS: 4,
+  /**
+   * Parallel transfers. speed.cloudflare.com is HTTP/1.1, so each is its own
+   * TCP connection; 6 is every engine's per-host limit. Latency probes use a
+   * different host (cloudflare.com), so they never queue behind these.
+   */
+  CONNECTIONS: 6,
   /** Byte counters are sampled on this timer, never per network chunk. */
   PROGRESS_INTERVAL: 100,
   PING_SAMPLES: 10,
   /** Requests that open the connection (DNS/TCP/TLS) and are discarded. */
   PING_WARMUP: 2,
   /** Each parallel loop steps up one size per completed request and down one after a failure (bytes). */
-  DOWNLOAD_SIZES: Object.freeze([1_000_000, 5_000_000, 10_000_000]),
-  UPLOAD_SIZES: Object.freeze([256 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024]),
+  DOWNLOAD_SIZES: Object.freeze([1_000_000, 5_000_000, 10_000_000, 25_000_000]),
+  UPLOAD_SIZES: Object.freeze([256 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024]),
   /** No live reading until the transfer has run this long. */
   MIN_WINDOW_MS: 600,
   /** Stop early once this long into the transfer and the reading is steady. */

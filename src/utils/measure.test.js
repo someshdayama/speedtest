@@ -64,3 +64,12 @@ describe('median', () => {
     expect(median([])).toBe(0);
   });
 });
+
+describe('engine configuration', async () => {
+  const { TEST } = await import('../constants.js');
+  it('fills fast lines: 6 connections, 25 MB download and 8 MB upload top steps, small warm-up steps first', () => {
+    expect(TEST.CONNECTIONS).toBe(6);
+    expect(TEST.DOWNLOAD_SIZES).toEqual([1_000_000, 5_000_000, 10_000_000, 25_000_000]);
+    expect(TEST.UPLOAD_SIZES).toEqual([256 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024]);
+  });
+});
