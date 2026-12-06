@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
-import { calcStability } from './useSpeedTest';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { renderHook, act } from '@testing-library/react';
+import useSpeedTest, { calcStability } from './useSpeedTest';
+import { STORAGE } from '../constants.js';
 
 describe('useSpeedTest helper functions', () => {
   describe('calcStability', () => {
@@ -36,5 +38,29 @@ describe('useSpeedTest helper functions', () => {
       ];
       expect(calcStability(mixedSamples)).toBe(100);
     });
+  });
+});
+
+describe('useSpeedTest history persistence', () => {
+  const run = {
+    date: '2026-01-01T00:00:00.000Z', download: 90, upload: 20, ping: 10, jitter: 1,
+    loadedPing: 20, dlStability: 90, ulStability: 90, dlData: [], ulData: [], provider: 'Test ISP',
+  };
+
+  beforeEach(() => localStorage.clear());
+
+  it('loads saved runs and leaves storage alone until something changes', () => {
+    localStorage.setItem(STORAGE.HISTORY, JSON.stringify([run]));
+    const { result } = renderHook(() => useSpeedTest());
+    expect(result.current.history).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(STORAGE.HISTORY))).toEqual([run]);
+  });
+
+  it('removes the saved history when it is cleared', () => {
+    localStorage.setItem(STORAGE.HISTORY, JSON.stringify([run]));
+    const { result } = renderHook(() => useSpeedTest());
+    act(() => result.current.clearHistory());
+    expect(result.current.history).toEqual([]);
+    expect(localStorage.getItem(STORAGE.HISTORY)).toBeNull();
   });
 });

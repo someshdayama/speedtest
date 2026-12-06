@@ -62,7 +62,7 @@ const reducer = (state, action) => {
         ...state,
         status: STATUS.PINGING,
         displaySpeed: 0,
-              metrics: emptyMetrics(),
+        metrics: emptyMetrics(),
         dlData: [],
         ulData: [],
         errorMessage: null,
@@ -110,7 +110,6 @@ const reducer = (state, action) => {
     case 'UL_COMPLETE': {
       const { speed, loadedPing, historyEntry } = action.payload;
       const newHistory = [sanitizeRun(historyEntry), ...state.history].filter(Boolean).slice(0, LIMITS.MAX_HISTORY);
-      saveHistory(newHistory);
       return {
         ...state,
         metrics: {
@@ -129,7 +128,6 @@ const reducer = (state, action) => {
         errorMessage: action.payload || 'Test failed. Please try again.',
       };
     case 'CLEAR_HISTORY':
-      saveHistory([]);
       return { ...state, history: [] };
     case 'STOP':
       return {
@@ -152,6 +150,14 @@ const useSpeedTest = () => {
     status, metrics, displaySpeed,
     dlData, ulData, history, errorMessage,
   } = state;
+
+  // Persist history after it changes. Reducers must stay pure (React may run them twice).
+  const persistedHistory = useRef(history);
+  useEffect(() => {
+    if (history === persistedHistory.current) return;
+    persistedHistory.current = history;
+    saveHistory(history);
+  }, [history]);
 
   const stateRef = useRef(state);
   useEffect(() => {

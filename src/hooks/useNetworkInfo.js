@@ -41,9 +41,8 @@ const useNetworkInfo = () => {
   useEffect(() => {
     let cancelled = false;
 
-    const detect = async () => {
-      const result = defaults();
-
+    // Edge details and ISP are independent: look both up at once.
+    const lookupEdge = async (result) => {
       try {
         const res = await get(ENDPOINTS.PING);
         if (res.ok) {
@@ -54,7 +53,9 @@ const useNetworkInfo = () => {
           result.tls = safe(t.tls) || result.tls;
         }
       } catch { /* edge details stay '--' */ }
+    };
 
+    const lookupProvider = async (result) => {
       try {
         const res = await get(ENDPOINTS.ISP);
         if (res.ok) {
@@ -63,7 +64,11 @@ const useNetworkInfo = () => {
         }
       } catch { /* provider stays unknown */ }
       if (!result.provider || result.provider === 'Detecting…') result.provider = 'Unknown';
+    };
 
+    const detect = async () => {
+      const result = defaults();
+      await Promise.all([lookupEdge(result), lookupProvider(result)]);
       if (!cancelled) setInfo(result);
     };
 

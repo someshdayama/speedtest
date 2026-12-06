@@ -1,16 +1,18 @@
-# Velocity — internet speed test
+# Velocity
 
-Velocity is a one-screen, one-button speed test that runs in the browser.
-It measures **download**, **upload**, **ping**, **jitter** and **loaded ping**
-(latency while the line is busy, a rough bufferbloat check). It needs no
-account and has no ads or tracking. Results stay on your device.
+[![CI](https://github.com/someshdayama/speedtest/actions/workflows/ci.yml/badge.svg)](https://github.com/someshdayama/speedtest/actions/workflows/ci.yml)
 
-Live: <https://velocity-speedtest.netlify.app>
+**A one-screen, one-button internet speed test that runs entirely in the browser.** It measures download, upload, ping, jitter and loaded ping (latency while the line is busy — a rough bufferbloat check). No account, no ads, no tracking. Results stay on the device.
+
+**Live:** <https://velocity-speedtest.netlify.app>
+
+## Tech stack
+
+React 19, Vite 7, a Web Worker measurement engine, `vite-plugin-pwa` (Workbox). The only runtime dependencies are `react` and `react-dom`. Vitest + Testing Library (40 tests). GitHub Actions runs lint, test and build.
 
 ## How it measures
 
-All measurement runs in a Web Worker against Cloudflare's public speed
-endpoints, so the UI thread stays smooth.
+All measurement runs in a Web Worker against Cloudflare's public speed endpoints, so the UI thread stays smooth.
 
 | Step | What happens |
 | --- | --- |
@@ -20,47 +22,19 @@ endpoints, so the UI thread stays smooth.
 | Loaded ping | The latency endpoint is polled during each transfer. |
 | Result | The first second of each transfer is dropped (TCP warm-up). The final Mbps is a trimmed mean of the last ~35 % of samples. A phase ends early once its samples are stable. Each phase stops after 12 s at most. |
 
-Failed requests are retried with capped exponential backoff. HTTP error
-responses never count as throughput. Cancel, going offline or closing the page
-aborts every in-flight request and timer. Packet loss isn't shown because
-browsers can't measure it.
+Failed requests are retried with capped exponential backoff. HTTP error responses never count as throughput. Cancel, going offline or closing the page aborts every in-flight request and timer. Packet loss isn't shown because browsers can't measure it.
 
-The gauge uses a fixed scale: 0, 5, 10, 25, 50, 100, 150, 200 Mbps. If a line
-is faster than 200 Mbps, only the last label moves (250, 300, 400 … 10 000).
+The gauge uses a fixed scale: 0, 5, 10, 25, 50, 100, 150, 200 Mbps. If a line is faster than 200 Mbps, only the last label moves (250, 300, 400 … 10 000).
 
-## Features
+## What it does
 
-- History of the last 50 runs, saved in `localStorage` and checked on load.
-  Corrupt or unavailable storage is handled safely. Each run has a full
-  report and a "Copy results" option.
-- Nerd stats: raw values only. Endpoints, Cloudflare edge, protocol,
-  streams, timings, sample counts and data used. Anything unknown is left out
-  or marked as such.
-- Responsive layout. On phones the button sits at the bottom, within thumb reach. On desktop the meter scales with the window, and the meter, results and button form one centred group.
-- Installable PWA with an offline shell. A new version is applied only while
-  idle, or when you tap "reload" after a test. It never interrupts a run.
-- Accessible:
-  - phase and result are announced to screen readers
-  - full keyboard use with visible focus. **Space** or **Enter** starts a test and **Esc** cancels one. A small hint shows on devices with a mouse.
-  - the history sheet is a proper dialog (focus trap, Esc closes)
-  - text contrast meets WCAG AA
-  - reduced motion is respected
+- History of the last 50 runs, saved in `localStorage`. Corrupt or unavailable storage is handled safely. Each run has a full report and a "Copy results" option.
+- Nerd stats: endpoints, Cloudflare edge, protocol, streams, timings, sample counts and data used. Anything unknown is left out or marked as such.
+- Responsive layout. On phones the button sits at the bottom, within thumb reach. On desktop the meter, results and button form one centred group.
+- Installable PWA with an offline shell. A new version is applied only while idle, or when you tap "reload" after a test. It never interrupts a run.
+- Accessible: phase and result are announced to screen readers; full keyboard use with visible focus (**Space** or **Enter** starts, **Esc** cancels); the history sheet is a proper dialog; text contrast meets WCAG AA; reduced motion is respected.
 
-## Scripts
-
-```bash
-npm ci            # install
-npm run dev       # dev server on http://localhost:5173
-npm run lint      # ESLint
-npm test          # Vitest (jsdom)
-npm run build     # production build into dist/
-npm run preview   # serve dist/ on http://localhost:4173
-```
-
-Stack: React 19 and Vite 7, with `vite-plugin-pwa` (Workbox) for the service
-worker. The only runtime dependencies are `react` and `react-dom`.
-
-## Project layout
+## Architecture
 
 ```
 src/
@@ -74,27 +48,17 @@ public/                      icons, OG image, self-hosted Inter font, robots.txt
 netlify.toml                 security headers, caching, SPA fallback
 ```
 
-## Deploy (Netlify)
+## Run locally
 
-The site is deployed from the CLI with a prebuilt `dist/`. `netlify.toml`
-provides:
-
-- the Content-Security-Policy, which only allows connections to Cloudflare,
-  ipinfo.io (ISP name)
-- `nosniff`, Referrer-Policy, Permissions-Policy, frame denial and HSTS
-- long-lived caching for hashed assets
-- `no-cache` for `index.html`, `sw.js` and the manifest
-- the SPA fallback
+Requires Node 20+.
 
 ```bash
-npm ci && npm run lint && npm test && npm run build
-
-# preview deploy
-netlify deploy --dir dist --site <site-id> --alias preview
-
-# production
-netlify deploy --prod --dir dist --site <site-id>
+npm ci
+npm run dev       # http://localhost:5173
+npm run lint
+npm test          # Vitest (jsdom)
+npm run build     # production build into dist/
+npm run preview   # serve dist/ on http://localhost:4173
 ```
 
-If you add a new external endpoint, add it to `connect-src` in
-`netlify.toml`. If you don't, the CSP will block it.
+Hosted on Netlify. `netlify.toml` restricts `connect-src` to Cloudflare and ipinfo.io (ISP name), sets security headers, long-lived caching for hashed assets, and `no-cache` for `index.html`, `sw.js` and the manifest. If you add a new external endpoint, add it to `connect-src` or the CSP will block it.
