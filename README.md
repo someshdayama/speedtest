@@ -1,11 +1,10 @@
 # Velocity — internet speed test
 
-Velocity is a one-screen, one-button speed test that runs in the browser.
-It measures **download**, **upload**, **ping**, **jitter** and **loaded ping**
-(latency while the line is busy, a rough bufferbloat check). It needs no
-account and has no ads or tracking. Results stay on your device.
+**A one-screen, one-button internet speed test that runs entirely in your browser.** It measures **download**, **upload**, **ping**, **jitter** and **loaded ping** (latency while the line is busy, a rough bufferbloat check). No account, no ads, no tracking. Results stay on your device.
 
 Live: <https://velocity-speedtest.netlify.app>
+
+**Tech stack:** React 19, Vite 7, a Web Worker measurement engine, `vite-plugin-pwa` (Workbox). The only runtime dependencies are `react` and `react-dom`. Tested with Vitest and Testing Library (38 tests).
 
 ## How it measures
 
@@ -46,9 +45,10 @@ is faster than 200 Mbps, only the last label moves (250, 300, 400 … 10 000).
   - text contrast meets WCAG AA
   - reduced motion is respected
 
-## Scripts
+## Run locally
 
 ```bash
+# Node 20+
 npm ci            # install
 npm run dev       # dev server on http://localhost:5173
 npm run lint      # ESLint
@@ -57,10 +57,7 @@ npm run build     # production build into dist/
 npm run preview   # serve dist/ on http://localhost:4173
 ```
 
-Stack: React 19 and Vite 7, with `vite-plugin-pwa` (Workbox) for the service
-worker. The only runtime dependencies are `react` and `react-dom`.
-
-## Project layout
+## Architecture
 
 ```
 src/
@@ -89,10 +86,6 @@ provides:
 ```bash
 npm ci && npm run lint && npm test && npm run build
 
-# preview deploy
-netlify deploy --dir dist --site <site-id> --alias preview
-
-# production
 netlify deploy --prod --dir dist --site <site-id>
 ```
 
