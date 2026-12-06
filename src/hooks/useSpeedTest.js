@@ -18,10 +18,11 @@ import { loadHistory, saveHistory, sanitizeRun } from '../utils/history.js';
  * @property {number} download
  * @property {number} upload
  * @property {number} loadedPing
+ * @property {boolean} limited  some requests failed or were rate-limited; may read low
  */
 
 /** @returns {Metrics} */
-const emptyMetrics = () => ({ ping: 0, jitter: 0, download: 0, upload: 0, loadedPing: 0 });
+const emptyMetrics = () => ({ ping: 0, jitter: 0, download: 0, upload: 0, loadedPing: 0, limited: false });
 
 /**
  * Calculate standard deviation stability percentage from progress samples.
@@ -44,6 +45,7 @@ export const calcStability = (samples) => {
 };
 
 const OFFLINE_MESSAGE = 'You appear to be offline. Reconnect and try again.';
+export const BACKGROUND_MESSAGE = 'Test stopped because the page went to the background, where browsers slow it down. Keep this page open and try again.';
 
 const initialState = {
   status: STATUS.IDLE,
@@ -87,13 +89,14 @@ const reducer = (state, action) => {
       };
     }
     case 'DL_COMPLETE': {
-      const { speed, loadedPing } = action.payload;
+      const { speed, loadedPing, limited } = action.payload;
       return {
         ...state,
         metrics: {
           ...state.metrics,
           download: speed,
           loadedPing: loadedPing || state.metrics.loadedPing,
+          limited: state.metrics.limited || limited === true,
         },
         displaySpeed: speed,
       };
@@ -108,14 +111,17 @@ const reducer = (state, action) => {
       };
     }
     case 'UL_COMPLETE': {
-      const { speed, loadedPing, historyEntry } = action.payload;
-      const newHistory = [sanitizeRun(historyEntry), ...state.history].filter(Boolean).slice(0, LIMITS.MAX_HISTORY);
+      const { speed, loadedPing, limited, historyEntry } = action.payload;
+      const runLimited = state.metrics.limited || limited === true;
+      const entry = { ...historyEntry, limited: historyEntry.limited || runLimited };
+      const newHistory = [sanitizeRun(entry), ...state.history].filter(Boolean).slice(0, LIMITS.MAX_HISTORY);
       return {
         ...state,
         metrics: {
           ...state.metrics,
           upload: speed,
           loadedPing: loadedPing || state.metrics.loadedPing,
+          limited: runLimited,
         },
         history: newHistory,
         displaySpeed: speed,
@@ -189,11 +195,25 @@ const useSpeedTest = () => {
         dispatch({ type: 'STOP' });
       }
     };
+    // Background tabs (and iOS Safari especially) throttle timers and
+    // network, so a run that continues there reports wrong numbers. Stop it
+    // and say why instead of saving a bad result.
+    const onHidden = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
+      if (canStart(stateRef.current.status)) return;
+      stopSpeedTest();
+      dispatch({ type: 'SET_ERROR', payload: BACKGROUND_MESSAGE });
+    };
+    const onPageHide = () => stopSpeedTest();
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageHide);
     };
   }, []);
 
@@ -213,11 +233,11 @@ const useSpeedTest = () => {
       onPing: (ping, jitter) => dispatch({ type: 'PING_RESULT', payload: { ping, jitter } }),
       onDownloadProgress: (speed) =>
         dispatch({ type: 'DL_PROGRESS', payload: { speed, time: Date.now() - t0 } }),
-      onDownloadComplete: (speed, loadedPing) =>
-        dispatch({ type: 'DL_COMPLETE', payload: { speed, loadedPing } }),
+      onDownloadComplete: (speed, loadedPing, limited) =>
+        dispatch({ type: 'DL_COMPLETE', payload: { speed, loadedPing, limited } }),
       onUploadProgress: (speed) =>
         dispatch({ type: 'UL_PROGRESS', payload: { speed, time: Date.now() - t0 } }),
-      onUploadComplete: (speed, loadedPing) => {
+      onUploadComplete: (speed, loadedPing, limited) => {
         const currentDlData = stateRef.current.dlData || [];
         const currentUlData = stateRef.current.ulData || [];
         const finalUlData = [...currentUlData, { time: Date.now() - t0, speed }];
@@ -235,8 +255,9 @@ const useSpeedTest = () => {
           dlData: currentDlData,
           ulData: finalUlData,
           provider: networkInfoRef.current,
+          limited: latestMetrics.limited || limited === true,
         };
-        dispatch({ type: 'UL_COMPLETE', payload: { speed, loadedPing, historyEntry } });
+        dispatch({ type: 'UL_COMPLETE', payload: { speed, loadedPing, limited, historyEntry } });
       },
       onError: (err) => {
         if (import.meta.env.DEV) console.error('[SpeedTest]', err);

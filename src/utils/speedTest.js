@@ -10,20 +10,27 @@
  *  - Callbacks are invoked only for known message types.
  */
 
-import { MSG } from '../constants.js';
+import { MSG, STATUS, TIMEOUTS } from '../constants.js';
 import SpeedTestWorker from './speedTest.worker.js?worker&inline';
 
 /** @type {Worker | null} */
 let activeWorker = null;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let watchdog = null;
+
+const clearWatchdog = () => {
+  clearTimeout(watchdog);
+  watchdog = null;
+};
 
 /**
  * @typedef {Object} SpeedTestCallbacks
  * @property {(status: string)  => void} onStatus
  * @property {(ping: number, jitter: number) => void} onPing
  * @property {(speed: number)   => void} onDownloadProgress
- * @property {(speed: number, loadedPing: number) => void} onDownloadComplete
+ * @property {(speed: number, loadedPing: number, limited: boolean) => void} onDownloadComplete
  * @property {(speed: number)   => void} onUploadProgress
- * @property {(speed: number, loadedPing: number) => void} onUploadComplete
+ * @property {(speed: number, loadedPing: number, limited: boolean) => void} onUploadComplete
  * @property {(err: Error) => void} onError
  */
 
@@ -34,10 +41,40 @@ let activeWorker = null;
 export const startSpeedTest = (callbacks) => {
   stopSpeedTest();
 
-  activeWorker = new SpeedTestWorker();
+  let worker;
+  try {
+    worker = new SpeedTestWorker();
+  } catch {
+    callbacks.onError(new Error('This browser couldn’t start the test. Reload the page and try again.'));
+    return;
+  }
+  activeWorker = worker;
 
-  activeWorker.onmessage = ({ data }) => {
+  let done = false;
+  const fail = (err) => {
+    if (done) return;
+    done = true;
+    clearWatchdog();
+    callbacks.onError(err);
+  };
+  // A run that goes silent (frozen tab, hung request, crashed worker) must
+  // not leave the UI spinning forever.
+  const arm = () => {
+    clearWatchdog();
+    watchdog = setTimeout(() => {
+      if (activeWorker !== worker) return;
+      fail(new Error('The test stopped responding. Check your connection and try again.'));
+    }, TIMEOUTS.WATCHDOG);
+  };
+  arm();
+
+  worker.onmessage = ({ data }) => {
+    if (activeWorker !== worker || done) return;
     if (!data || typeof data.type !== 'string') return;
+    const finished = data.type === MSG.STATUS && data.message === STATUS.FINISHED;
+    if (finished || data.type === MSG.UPLOAD_COMPLETE) clearWatchdog();
+    else arm();
+    if (finished) done = true;
 
     switch (data.type) {
       case MSG.STATUS:
@@ -50,18 +87,18 @@ export const startSpeedTest = (callbacks) => {
         callbacks.onDownloadProgress(data.speed);
         break;
       case MSG.DOWNLOAD_COMPLETE:
-        callbacks.onDownloadComplete(data.speed, data.loadedPing ?? 0);
+        callbacks.onDownloadComplete(data.speed, data.loadedPing ?? 0, data.limited === true);
         break;
       case MSG.UPLOAD_PROGRESS:
         callbacks.onUploadProgress(data.speed);
         break;
       case MSG.UPLOAD_COMPLETE:
-        callbacks.onUploadComplete(data.speed, data.loadedPing ?? 0);
+        callbacks.onUploadComplete(data.speed, data.loadedPing ?? 0, data.limited === true);
         break;
       case MSG.ERROR: {
         const err = new Error(data.message ?? 'Worker error');
         err.code = data.code;
-        callbacks.onError(err);
+        fail(err);
         break;
       }
       default:
@@ -69,11 +106,17 @@ export const startSpeedTest = (callbacks) => {
     }
   };
 
-  activeWorker.onerror = (err) => {
-    callbacks.onError(err instanceof Error ? err : new Error('Worker crashed'));
+  worker.onerror = (ev) => {
+    ev?.preventDefault?.();
+    if (activeWorker !== worker) return;
+    fail(new Error('The test crashed unexpectedly. Please try again.'));
+  };
+  worker.onmessageerror = () => {
+    if (activeWorker !== worker) return;
+    fail(new Error('The test crashed unexpectedly. Please try again.'));
   };
 
-  activeWorker.postMessage({ type: MSG.START });
+  worker.postMessage({ type: MSG.START });
 };
 
 /**
@@ -81,6 +124,7 @@ export const startSpeedTest = (callbacks) => {
  * Safe to call even when no test is in progress.
  */
 export const stopSpeedTest = () => {
+  clearWatchdog();
   if (!activeWorker) return;
   try {
     activeWorker.postMessage({ type: MSG.ABORT });

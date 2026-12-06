@@ -8,10 +8,11 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 
 import useSpeedTest from './hooks/useSpeedTest.js';
 import useNetworkInfo from './hooks/useNetworkInfo.js';
+import useMediaQuery from './hooks/useMediaQuery.js';
 import Meter from './components/Meter.jsx';
 import NerdPanel from './components/NerdPanel.jsx';
 import HistorySheet from './components/HistorySheet.jsx';
-import { STATUS, PHASE_LABELS } from './constants.js';
+import { STATUS, PHASE_LABELS, LAYOUT } from './constants.js';
 import { verdictFor, shareText } from './utils/verdict.js';
 import { onUpdateReady, applyUpdate } from './pwa.js';
 import './App.css';
@@ -89,6 +90,9 @@ export default function App() {
   const ulReady = metrics.upload > 0 && isFinished;
   const verdict = isFinished ? verdictFor(metrics) : null;
   const lastRun = isFinished ? history[0] : null;
+  const wide = useMediaQuery(LAYOUT.WIDE_NERD_QUERY);
+  const showNerd = Boolean(isFinished && nerd && lastRun);
+  const splitNerd = showNerd && wide;
 
   const start = useCallback(() => { setNerd(false); runTest(); }, [runTest]);
   const canStart = status === STATUS.IDLE || isFinished || isError;
@@ -109,7 +113,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className={`screen ${status}`}>
+    <div className={`screen ${status}${splitNerd ? ' nerd-split' : ''}`}>
       <h1 className="sr-only">Velocity speed test</h1>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {PHASE_LABELS[status] ?? ''}
@@ -134,7 +138,10 @@ export default function App() {
           {isFinished && (
             <div className="verdict-wrap">
               <p className={`verdict ${verdict.level}`}>{verdict.text}</p>
-              <button type="button" className="text-btn" aria-expanded={nerd} onClick={() => setNerd((n) => !n)}>
+              {metrics.limited && (
+                <p className="note amber">The test server limited some requests, so this may read low. Wait a minute and run it again.</p>
+              )}
+              <button type="button" className="text-btn" aria-expanded={nerd} aria-controls="nerd-panel" onClick={() => setNerd((n) => !n)}>
                 {nerd ? 'Hide nerd stats' : 'Nerd stats'}
               </button>
             </div>
@@ -142,7 +149,7 @@ export default function App() {
           {isError && (
             <p className="error" role="alert">{errorMessage || 'Something went wrong. Please try again.'}</p>
           )}
-          {isFinished && nerd && lastRun && <NerdPanel run={lastRun} env={networkInfo} />}
+          {showNerd && !wide && <NerdPanel id="nerd-panel" run={lastRun} env={networkInfo} />}
           {updateReady && (isFinished || isError) && (
             <button type="button" className="text-btn" onClick={applyUpdate}>
               A new version is ready — reload
@@ -150,6 +157,8 @@ export default function App() {
           )}
         </div>
       </main>
+
+      {splitNerd && <NerdPanel id="nerd-panel" split run={lastRun} env={networkInfo} />}
 
       <div className="dock">
         {isRunning ? (
