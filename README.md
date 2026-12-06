@@ -8,7 +8,7 @@
 
 ## Tech stack
 
-React 19, Vite 7, a Web Worker measurement engine, `vite-plugin-pwa` (Workbox). The only runtime dependencies are `react` and `react-dom`. Vitest + Testing Library (40 tests). GitHub Actions runs lint, test and build.
+React 19, Vite 7, a Web Worker measurement engine, `vite-plugin-pwa` (Workbox). The only runtime dependencies are `react` and `react-dom`. Vitest + Testing Library (62 tests). GitHub Actions runs lint, test and build.
 
 ## How it measures
 
